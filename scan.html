@@ -170,4 +170,17 @@ if(!P.session||!P.subject||!P.group){
 }
 </script>
 </body>
+</html>#termsClose').onclick=()=>$('#termsDlg').close();
+
+/* ============ Start ============ */
+if(!P.session||!P.subject||!P.group){
+  result('bad','Invalid QR code','Scan the QR code on your doctor\'s screen again.');
+}else{
+  $('#tag').textContent=`${P.subject} - Group ${P.group}`;$('#tag').hidden=false;
+  const id=LS.get('att:id');
+  if(id)submit(id);                                        // already set up: check in instantly, no form
+  else askId();                                            // first time: ask for the ID once
+}
+</script>
+</body>
 </html>
