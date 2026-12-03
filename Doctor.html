@@ -57,6 +57,12 @@ dialog{margin:auto;border:1px solid var(--line);border-radius:24px;background:va
 dialog::backdrop{background:#000d}
 #qr,#bQr{display:inline-block;background:#fff;padding:14px;border-radius:16px;line-height:0;margin:14px 0 8px}
 #qrLink{word-break:break-all;font-size:12px;color:var(--mu)}
+#subOne{margin-bottom:12px}
+#addDlg form{display:grid;gap:10px;margin-top:14px;text-align:left}
+#addDlg label{min-width:0}
+.okm{color:var(--ok);font-size:14px;font-weight:600}
+#sheetLink{display:inline-block;margin-top:4px;color:var(--red);font-size:14px;font-weight:600;text-decoration:none}
+#sheetLink:hover{text-decoration:underline}
 .warn{margin-top:12px;padding:10px 12px;border-radius:12px;border:1px solid #e0a800;color:#e0a800;font-size:13.5px;text-align:left}
 #st{position:fixed;bottom:10px;right:10px;font-size:12px;color:var(--mu);background:var(--card);border:1px solid var(--line);border-radius:999px;padding:4px 12px}
 [hidden]{display:none!important}
@@ -67,18 +73,20 @@ dialog::backdrop{background:#000d}
 
 <section id="login" class="card" hidden>
   <h1>Teacher Dashboard</h1>
-  <input id="keyIn" type="password" placeholder="Teacher key" autocomplete="current-password">
+  <p class="mu">Enter your doctor PIN.</p>
+  <input id="keyIn" type="password" inputmode="numeric" maxlength="8" placeholder="PIN" autocomplete="off">
   <button id="keyGo">Sign in</button>
   <p class="mu" id="loginErr"></p>
 </section>
 
 <main id="main" hidden>
-  <div class="row"><h1 class="grow">Attendance</h1><button class="ghost" id="logout">Sign out</button></div>
+  <div class="row"><div class="grow"><h1>Attendance</h1><p class="mu" id="who"></p><a id="sheetLink" target="_blank" rel="noopener" hidden>Open attendance sheet</a></div><button class="ghost" id="logout">Sign out</button></div>
 
   <!-- Setup -->
   <section class="card" id="setup">
+    <h2 id="subOne" hidden></h2>
     <div class="row">
-      <label><span>Subject</span><select id="sub"></select></label>
+      <label id="subWrap"><span>Subject</span><select id="sub"></select></label>
       <label><span>Group</span><select id="grp"></select></label>
     </div>
     <div class="row" style="margin-top:12px">
@@ -98,6 +106,7 @@ dialog::backdrop{background:#000d}
     <p class="mu" id="liveSub"></p>
     <div class="row" style="margin-top:14px">
       <button id="showQR" class="grow">Show QR</button>
+      <button class="ghost" id="addBtn">Add student</button>
       <button class="ghost" id="endS">End Session</button>
     </div>
     <label id="actWrap" style="margin-top:12px" hidden><span>Other active sessions</span><select id="actSel"></select></label>
@@ -123,6 +132,19 @@ dialog::backdrop{background:#000d}
   <button class="ghost" id="qrClose" style="margin-top:16px;width:100%">Close</button>
 </dialog>
 
+<!-- A student who could not check in: the doctor types the ID (and the name, if the ID is not in the list) -->
+<dialog id="addDlg">
+  <h2>Add a student</h2>
+  <p class="mu" style="margin-top:6px">For a student who could not check in. They are marked present in this session.</p>
+  <form id="addForm">
+    <label><span>Student ID</span><input id="addId" inputmode="numeric" autocomplete="off"></label>
+    <label id="addNameWrap" hidden><span>Student name</span><input id="addName" autocomplete="off" maxlength="60"></label>
+    <p class="mu" id="addMsg" aria-live="polite"></p>
+    <button id="addGo" type="submit">Check in</button>
+    <button class="ghost" id="addClose" type="button">Close</button>
+  </form>
+</dialog>
+
 <!-- Phone as a beacon: shown when this device cannot give an accurate location -->
 <dialog id="bDlg">
   <h2>Set the classroom location</h2>
@@ -138,38 +160,59 @@ dialog::backdrop{background:#000d}
 <script>
 /* ============ Settings ============ */
 const API='https://script.google.com/macros/s/AKfycbxDPsehWjjW9CBbc9GDijsPSOJ8g4ZjehgT0sA4k1aJ7jrQayWoY_wZptu-J4xcJB_J/exec';
-const LOC_URL='https://juster-5zq.pages.dev/set-location.html';             // full URL of set-location.html. Leave empty to derive it from SCAN_URL (or the same folder as this page).
+const LOC_URL='https://juster-5zq.pages.dev/set-location.html';             // full URL of set-location.html. Leave empty to use the one next to the Juster app (APP_URL).
 const BEACON_POLL_MS=3000;     // how often the laptop checks whether the phone has set the location
-const SCAN_URL='https://juster-5zq.pages.dev/scan.html';            // full URL of scan.html, e.g. 'https://yoursite.com/scan.html'. Leave empty if scan.html is in the same folder as this page.
+/* The attendance QR opens the Juster app itself (https://…/?session=…): the student is checked in inside the app, with the same
+   saved ID and device as the app's own scanner, so a camera scan and the app never count as two different phones.
+   A copy of this page on a Juster test address points to that test app; anywhere else it points to the live app. */
+const APP_URL=/(^|\.)juster-5zq\.pages\.dev$/.test(location.hostname)?location.origin+'/':'https://juster-5zq.pages.dev/';
 const REFRESH_MS=5000;         // live feed polling interval
 
 /* ============ Helpers ============ */
 const $=s=>document.querySelector(s);
 const el=(t,c,x)=>{const n=document.createElement(t);if(c)n.className=c;if(x!=null)n.textContent=x;return n};
 const store={get:k=>{try{return sessionStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{sessionStorage.setItem(k,v)}catch(e){}},del:k=>{try{sessionStorage.removeItem(k)}catch(e){}}};
-let KEY=store.get('tk')||'',active=[],SES=null,busy=false,seen=new Set(),firstFeed=true,GEO={maxAcc:150,defaultRadius:150};
+store.del('tk');                 // the old shared key is no longer used
+/* KEY = the signed token the server gives after the doctor's PIN (the PIN itself is never stored) */
+let KEY=store.get('dtok')||'',active=[],SES=null,busy=false,seen=new Set(),firstFeed=true,GEO={maxAcc:150,defaultRadius:150};
 const status=t=>$('#st').textContent=t;
-/* every teacher request is a POST: the key never appears in a URL, history or logs */
-async function api(type,extra){return (await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({type,key:KEY,...extra})})).json()}
+const post=async o=>(await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(o)})).json();
+/* every teacher request is a POST: the token never appears in a URL, history or logs */
+const api=(type,extra)=>post({type,token:KEY,...extra});
 const clock=t=>new Date(t).toLocaleTimeString('en-GB');
 
-/* ============ Sign in / out ============ */
-function showLogin(msg){$('#main').hidden=true;$('#st').hidden=true;$('#login').hidden=false;$('#loginErr').textContent=msg||'';$('#keyIn').value=''}
-$('#keyGo').onclick=()=>{KEY=$('#keyIn').value.trim();if(!KEY)return;store.set('tk',KEY);init()};
+/* ============ Sign in / out: each doctor has their own PIN (Doctors sheet), which opens only their subjects ============ */
+function showLogin(msg){$('#main').hidden=true;$('#st').hidden=true;$('#login').hidden=false;$('#loginErr').textContent=msg||'';$('#keyIn').value='';setTimeout(()=>$('#keyIn').focus(),50)}
+function signOut(msg){store.del('dtok');KEY='';SES=null;showLogin(msg)}
+$('#keyGo').onclick=async()=>{
+  const pin=$('#keyIn').value.trim(),b=$('#keyGo');if(!pin||b.disabled)return;
+  b.disabled=true;$('#loginErr').textContent='';
+  try{
+    const r=await post({type:'login',pin});
+    if(!r.ok){$('#loginErr').textContent=r.msg||'Wrong PIN.';$('#keyIn').select();return}
+    KEY=r.token;store.set('dtok',KEY);await init();
+  }catch(e){$('#loginErr').textContent='Could not reach the server.'}
+  finally{b.disabled=false}
+};
 $('#keyIn').onkeydown=e=>{if(e.key==='Enter')$('#keyGo').click()};
-$('#logout').onclick=()=>{store.del('tk');KEY='';SES=null;showLogin()};
+$('#logout').onclick=()=>signOut();
 
-/* ============ Load subjects, groups and any running session ============ */
+/* ============ Load the doctor's subjects, groups and any running session ============ */
 async function init(){
   if(!KEY)return showLogin();
   try{
     const d=await api('init');
-    if(!d.ok){store.del('tk');KEY='';return showLogin(d.msg||'Error')}
+    if(!d.ok)return signOut(d.msg||'Error');
     $('#login').hidden=true;$('#main').hidden=false;$('#st').hidden=false;
+    $('#who').textContent=d.doctor&&d.doctor.name||'';
+    const sh=d.doctor&&d.doctor.sheet||'';             // the doctor's own Google Sheet (only their subjects and groups)
+    $('#sheetLink').hidden=!/^https:\/\/docs\.google\.com\//.test(sh);if(!$('#sheetLink').hidden)$('#sheetLink').href=sh;
+    const one=d.subjects.length===1;                 // one subject: no need to pick it, it is shown as the title
+    $('#subWrap').hidden=one;$('#subOne').hidden=!one;$('#subOne').textContent=one?d.subjects[0]:'';
     const keepS=$('#sub').value,keepG=$('#grp').value;
     $('#sub').replaceChildren(...d.subjects.map(s=>{const o=el('option','',s);o.value=s;return o}));
     $('#grp').replaceChildren(...d.groups.map(g=>{const o=el('option','','Group '+g);o.value=g;return o}));
-    if(keepS)$('#sub').value=keepS;if(keepG)$('#grp').value=keepG;
+    if(d.subjects.includes(keepS))$('#sub').value=keepS;if(d.groups.map(String).includes(keepG))$('#grp').value=keepG;
     GEO=d.geo||GEO;fillRadius();
     active=d.active;
     const back=SES&&active.find(s=>s.id===SES.id)||active.find(s=>s.id===localStorage.getItem('tsid'))||active[0];
@@ -222,7 +265,7 @@ function closeView(){SES=null;$('#live').hidden=true;$('#setup').hidden=false}
 /* ============ Show QR ============ */
 function showAttendanceQR(){
   if(!SES)return;
-  const u=new URL(SCAN_URL||'scan.html',location.href);
+  const u=new URL(APP_URL);
   u.search=new URLSearchParams({session:SES.id,subject:SES.subject,group:SES.group});
   $('#qrTitle').textContent=`${SES.subject} - Group ${SES.group}`;
   const q=$('#qr');q.replaceChildren();
@@ -231,7 +274,7 @@ function showAttendanceQR(){
   /* a QR that points to localhost / a LAN address / a file cannot be opened by a student's phone ("This site can't be reached") */
   const local=u.protocol==='file:'||/^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(u.hostname)||/\.local$/.test(u.hostname);
   const w=$('#qrWarn');w.hidden=!local;
-  if(local)w.textContent=`This QR points to "${u.host||'a local file'}", which students' phones cannot open. Set SCAN_URL at the top of teacher.html to the live https address of scan.html (for example https://your-site.com/scan.html), then reload this page.`;
+  if(local)w.textContent=`This QR points to "${u.host||'a local file'}", which students' phones cannot open. Set APP_URL at the top of Doctor.html to the live https address of the Juster app, then reload this page.`;
   $('#qrDlg').showModal();
 }
 $('#showQR').onclick=showAttendanceQR;
@@ -243,14 +286,14 @@ const isLocalUrl=u=>u.protocol==='file:'||/^(localhost|127\.|0\.0\.0\.0|10\.|192
 
 function showBeacon(s){
   beaconSes=s;
-  const base=LOC_URL||(SCAN_URL?SCAN_URL.replace(/scan\.html.*$/,'set-location.html'):'set-location.html');
+  const base=LOC_URL||new URL('set-location.html',APP_URL).href;
   const u=new URL(base,location.href);
   u.search=new URLSearchParams({sessionId:s.id,k:s.token});       // k = one-time token, dies as soon as the location is set
   beaconHref=u.href;
   const q=$('#bQr');q.replaceChildren();
   new QRCode(q,{text:u.href,width:260,height:260,correctLevel:QRCode.CorrectLevel.M});
   const w=$('#bWarn');w.hidden=!isLocalUrl(u);
-  if(!w.hidden)w.textContent=`This QR points to "${u.host||'a local file'}", which your phone cannot open. Set SCAN_URL (or LOC_URL) at the top of teacher.html to your live https address, then reload.`;
+  if(!w.hidden)w.textContent=`This QR points to "${u.host||'a local file'}", which your phone cannot open. Set LOC_URL at the top of Doctor.html to your live https address, then reload.`;
   $('#bMsg').textContent='Waiting for your phone...';
   if(!$('#bDlg').open)$('#bDlg').showModal();
   clearInterval(beaconTimer);beaconTimer=setInterval(checkBeacon,BEACON_POLL_MS);     // poll every 3 seconds
@@ -263,7 +306,7 @@ async function checkBeacon(){
   try{
     const r=await api('sessionStatus',{session:id});
     if(!beaconSes||beaconSes.id!==id)return;                       // cancelled while the request was in flight
-    if(r.code==='AUTH'||r.code==='LOCKED'){stopBeacon();store.del('tk');KEY='';return showLogin(r.msg)}
+    if(r.code==='AUTH'||r.code==='LOCKED'){stopBeacon();return signOut(r.msg)}
     if(!r.ok||!r.active){stopBeacon();init();return}                // ended or expired
     const s=r.session;
     if(!s.pending&&s.geo){                                         // the phone has set the location
@@ -284,6 +327,35 @@ $('#bCancel').onclick=async()=>{
 $('#bHere').onclick=()=>{if(beaconHref)window.open(beaconHref,'_blank')};      // doctor on a phone: open the same page here, then come back to this tab
 $('#bDlg').addEventListener('cancel',e=>e.preventDefault());       // Esc must not leave a half-started session behind
 
+/* ============ Add a student by hand: an ID that is not in the Students sheet is added to it (with the name) ============ */
+const addMsg=(t,ok)=>{$('#addMsg').textContent=t;$('#addMsg').className=ok?'okm':'mu'};
+$('#addBtn').onclick=()=>{
+  if(!SES)return;
+  $('#addId').value='';$('#addName').value='';$('#addNameWrap').hidden=true;addMsg('');
+  $('#addDlg').showModal();setTimeout(()=>$('#addId').focus(),50);
+};
+$('#addClose').onclick=()=>$('#addDlg').close();
+$('#addId').oninput=()=>{if(!$('#addNameWrap').hidden){$('#addNameWrap').hidden=true;addMsg('')}};     // another ID: ask for the name again only if needed
+$('#addForm').onsubmit=async e=>{
+  e.preventDefault();
+  const b=$('#addGo'),id=$('#addId').value.trim(),needName=!$('#addNameWrap').hidden,name=$('#addName').value.trim();
+  if(!SES||b.disabled)return;
+  if(!id){addMsg('Enter the student ID.');return $('#addId').focus()}
+  if(needName&&name.length<2){addMsg('Enter the student\'s name.');return $('#addName').focus()}
+  b.disabled=true;
+  try{
+    const r=await api('addStudent',{session:SES.id,id,...(needName?{name}:{})});
+    if(r.code==='AUTH'){$('#addDlg').close();return signOut(r.msg)}
+    if(r.ok){
+      addMsg(`Checked in: ${r.name} (${r.id})`+(r.added?`, added to Group ${SES.group}`:'')+'.',true);
+      $('#addId').value='';$('#addName').value='';$('#addNameWrap').hidden=true;$('#addId').focus();
+      refresh();
+    }else if(r.code==='NEW_STUDENT'){$('#addNameWrap').hidden=false;addMsg(r.msg);$('#addName').focus()}
+    else addMsg(r.msg||'Error');
+  }catch(err){addMsg('Could not reach the server.')}
+  finally{b.disabled=false}
+};
+
 /* ============ Absent list toggle ============ */
 $('#absBtn').onclick=()=>{const w=$('#absWrap'),open=w.hidden;w.hidden=!open;$('#absBtn').setAttribute('aria-expanded',open)};
 
@@ -292,7 +364,7 @@ async function refresh(){
   if(!SES||busy)return;busy=true;
   try{
     const d=await api('dashboard',{session:SES.id});
-    if(d.code==='AUTH'||d.code==='LOCKED'){store.del('tk');KEY='';return showLogin(d.msg)}
+    if(d.code==='AUTH'||d.code==='LOCKED')return signOut(d.msg);
     if(!d.ok){status(d.msg||'Error');return}
     if(!d.active){status('Session ended');init();return}
     $('#cnt').textContent=d.count;$('#nTotal').textContent=d.total;$('#nAbs').textContent=d.absent;
@@ -300,7 +372,7 @@ async function refresh(){
       const it=el('div','it');it.append(el('b','idc',a.id),el('span','nm',a.name));return it}):[el('p','empty',d.total?'Everyone has checked in.':'No students found for this group in the Students sheet.')]));
     $('#feed').replaceChildren(...(d.feed.length?d.feed.map(x=>{
       const k=x.id+'@'+x.t,it=el('div','it'+(!firstFeed&&!seen.has(k)?' new':''));
-      seen.add(k);const n=el('div');n.append(el('b','',x.name),el('br'),el('small','','ID '+x.id+(x.dist!=null?' - '+x.dist+' m away':'')));
+      seen.add(k);const n=el('div');n.append(el('b','',x.name),el('br'),el('small','','ID '+x.id+(x.manual?' - added by the doctor':x.dist!=null?' - '+x.dist+' m away':'')));
       it.append(n,el('small','tm',clock(x.t)));return it}):[el('p','empty','Waiting for students...')]));
     firstFeed=false;status('Updated '+new Date().toLocaleTimeString('en-GB'));
   }catch(e){status('Connection lost. Retrying...')}
