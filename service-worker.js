@@ -1,7 +1,7 @@
 /* Student Portal — service worker: the app opens instantly and works with NO internet.
    Put this file next to index.html. Whenever you upload new files, change CACHE_VERSION (v5 → v6 …)
    so every phone downloads the new version. */
-const CACHE_VERSION = 'v75';
+const CACHE_VERSION = 'v76';
 const CACHE = 'portal-' + CACHE_VERSION;
 
 // Everything the app needs. Both layouts are listed (all files in one folder, or css/ js/ data/ folders):
@@ -27,11 +27,20 @@ function good(req, res) {
   const page = req.mode === 'navigate' || p.endsWith('/') || /\.html?$/.test(p);
   return page || !isHtml(res);
 }
-// a page reached through a redirect can't be served to a navigation as it is, so save a clean copy
+// a page reached through a redirect can't be served to a navigation as it is, so save a clean copy.
+// One saved copy per file: the QR's ?session=… and the ?v=… in index.html must not pile up extra copies.
 async function store(c, req, res) {
   if (res.redirected) res = new Response(await res.blob(), { status: res.status, statusText: res.statusText, headers: res.headers });
-  return c.put(req, res);
+  const u = new URL(req.url);
+  if (u.origin === location.origin) u.search = '';
+  return c.put(u.href, res);
 }
+
+// The doctor's QR opens the app with ?session=… in the address. That page and every file it loads come from the internet
+// first, so a check-in never runs an old saved copy of the app (the server and the app must agree on the QR code).
+// The files a page loads carry its address as their referrer, until script.js tidies the address.
+const QR = /[?&]session=/;
+const fromQR = (req, url) => QR.test(url.search) || QR.test(req.referrer || '');
 
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
@@ -58,15 +67,18 @@ self.addEventListener('activate', e => {
   })());
 });
 
-// data.json / manifest.json: try the internet first (so changes show up), give up after 3.5 s and use the saved copy
+// data.json / manifest.json, and a check-in opened from the QR: try the internet first (so changes show up), give up after 3.5 s and use the saved copy
 async function networkFirst(req) {
   const c = await caches.open(CACHE);
+  const page = req.mode === 'navigate';
+  const saved = async () => (await c.match(req, { ignoreSearch: true })) || (page ? (await c.match('./')) || (await c.match('index.html')) : null);
   try {
     const res = await Promise.race([fetch(req), new Promise((_, no) => setTimeout(no, 3500))]);
     if (good(req, res)) { store(c, req, res.clone()); return res; }
-    return (await c.match(req, { ignoreSearch: true })) || (res.status === 200 ? new Response('', { status: 404 }) : res);
+    if (res.type === 'opaqueredirect') return res;                // the host moved the page (scan.html → /scan): follow it
+    return (await saved()) || (res.status === 200 && !page ? new Response('', { status: 404 }) : res);
   } catch (_) {
-    return (await c.match(req, { ignoreSearch: true })) || new Response('', { status: 404 });
+    return (await saved()) || (page ? new Response('Offline', { status: 503 }) : new Response('', { status: 404 }));
   }
 }
 
@@ -90,5 +102,5 @@ self.addEventListener('fetch', e => {
   if (req.method !== 'GET') return;
   const same = url.origin === location.origin;
   if (!same && !EXTERNAL.includes(url.hostname)) return;      // feedback, Cloudflare analytics… go straight to the network
-  e.respondWith(same && /(data|manifest)\.json$/.test(url.pathname) ? networkFirst(req) : staleWhileRevalidate(req, e));
+  e.respondWith(same && (/(data|manifest)\.json$/.test(url.pathname) || fromQR(req, url)) ? networkFirst(req) : staleWhileRevalidate(req, e));
 });

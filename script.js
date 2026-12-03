@@ -287,6 +287,9 @@ function settings(){
 /* ---------- ATTENDANCE (student) ---------- */
 /* The doctor's QR opens the app itself: https://…/?session=…&subject=…&group=… (scanned with the phone's camera).
    The student is checked in right here, with the same saved ID and device as the app's own scanner. */
+/* true once a newer version of the app was saved while this page is open (service-worker.js takes over at once):
+   the app's own scanner then reloads the app first, so a check-in always runs the newest code */
+let newVersion=false;
 const QR_IN=(()=>{
   /* t = the code in the QR (it changes every 10 seconds); at = when the QR was opened, which the server checks the code against */
   const p=new URLSearchParams(location.search),q={session:p.get('session'),subject:p.get('subject'),group:p.get('group'),t:p.get('t')||'',at:Date.now()};
@@ -424,6 +427,7 @@ const Att=(()=>{
 
   /* take attendance: the camera opens straight away and reads the QR on the doctor's screen */
   async function take(){
+    if(newVersion){try{sessionStorage.setItem('att:take','1')}catch(e){}return location.reload()}    // the scanner opens again right after the reload
     await stop();
     const rd=mk('div');rd.id='areader';
     const msg=mk('p','amsg'),again=btn('Open camera',()=>cam(rd,msg,again));again.hidden=true;
@@ -515,7 +519,7 @@ const Att=(()=>{
     put(head,...(s.sessions.length?[list]:[]),btn('All subjects',()=>subjectList(r),'cta ghost'));
   }
 
-  return{open,stop,sync,fromLink};
+  return{open,stop,sync,fromLink,take};
 })();
 
 /* a check-in that could not be sent is retried when the network is back, when the app is reopened, and every 30 s while it is open */
@@ -860,8 +864,10 @@ function track(type){
 setInterval(()=>{if(document.visibilityState==='visible')track('ping')},90000);           // "still here" while the app is open
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')track(Date.now()-lastSent>30*60000?'visit':'ping')});
 function boot(d){
-  D=d;setTheme();if(QR_IN)Att.fromLink(QR_IN);show(QR_IN?'attendance':'home');document.documentElement.classList.add('ready');track('visit');
-  if(!QR_IN&&(!S.name||!S.group||!S.section))onboard();          // opened from the doctor's QR: check in first, the name/group questions wait for the next open
+  let tk=null;try{tk=sessionStorage.getItem('att:take');sessionStorage.removeItem('att:take')}catch(e){}   // reloaded by the scanner for a new version
+  D=d;setTheme();if(QR_IN)Att.fromLink(QR_IN);show(QR_IN||tk?'attendance':'home');if(tk&&!QR_IN)Att.take();
+  document.documentElement.classList.add('ready');track('visit');
+  if(!QR_IN&&!tk&&(!S.name||!S.group||!S.section))onboard();     // opened from the doctor's QR: check in first, the name/group questions wait for the next open
 }
 /* start instantly from the copy saved on the phone, then quietly look for a newer data.json in the background */
 const saved=cachedData();
@@ -881,8 +887,13 @@ if(saved){
   });
 }
 
-/* offline support: service-worker.js keeps the app on the phone (a new version is used the next time the app opens) */
-if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('./service-worker.js').catch(e=>console.log('Service Worker failed:',e)));
+/* offline support: service-worker.js keeps the app on the phone. A new version is used the next time the app opens,
+   or right away by the app's own scanner (newVersion). The very first visit also gets a service worker: that is not an update. */
+if('serviceWorker' in navigator){
+  const had=!!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{if(had)newVersion=true});
+  addEventListener('load',()=>navigator.serviceWorker.register('./service-worker.js').catch(e=>console.log('Service Worker failed:',e)));
+}
 /* ---------- install banner ---------- */
 (function(){
   const box=$('#inst'),go=$('#instgo'),x=$('#instx'),KEY='portal:instx';
