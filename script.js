@@ -288,7 +288,8 @@ function settings(){
 /* The doctor's QR opens the app itself: https://…/?session=…&subject=…&group=… (scanned with the phone's camera).
    The student is checked in right here, with the same saved ID and device as the app's own scanner. */
 const QR_IN=(()=>{
-  const p=new URLSearchParams(location.search),q={session:p.get('session'),subject:p.get('subject'),group:p.get('group')};
+  /* t = the code in the QR (it changes every 10 seconds); at = when the QR was opened, which the server checks the code against */
+  const p=new URLSearchParams(location.search),q={session:p.get('session'),subject:p.get('subject'),group:p.get('group'),t:p.get('t')||'',at:Date.now()};
   if(!q.session||!q.subject||!q.group)return null;
   try{history.replaceState(null,'',location.pathname+location.hash)}catch(e){}   // reloading the app must not check in again
   return q;
@@ -298,6 +299,9 @@ const Att=(()=>{
   const lg=k=>{try{return localStorage.getItem(k)}catch(e){return null}},ls=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
   const dev=()=>{let d=lg(KDEV);if(!d){d='D'+(crypto.randomUUID?crypto.randomUUID().replace(/-/g,''):Date.now().toString(36)+Math.random().toString(36).slice(2,12)+Math.random().toString(36).slice(2,12));ls(KDEV,d)}return d};
   const norm=s=>String(s).replace(/[٠-٩]/g,c=>c.charCodeAt(0)-0x660).replace(/[^0-9A-Za-z_-]/g,'');
+  /* phone type: the server allows one device per ID on Android and computers, two on iPhone
+     (Safari and the Juster app on the home screen keep separate storage there, so one iPhone shows up as two devices) */
+  const plat=()=>{const u=navigator.userAgent||'';return /iPhone|iPad|iPod/.test(u)||(/Macintosh/.test(u)&&navigator.maxTouchPoints>1)?'ios':/Android/i.test(u)?'android':'other'};
   const post=async(o,ms=15000)=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);      // a weak network must never hang the screen
     try{return await (await fetch(FEEDBACK_URL,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(o),signal:c.signal})).json()}finally{clearTimeout(t)}};
   const getJ=async(p,ms=8000)=>{const c=new AbortController(),t=setTimeout(()=>c.abort(),ms);
@@ -306,11 +310,11 @@ const Att=(()=>{
 
   /* Terms: 5 short bullet points, each starts with an emoji (written as \u escapes so they survive any file encoding) */
   const TERMS=[
-    ['\u{1F512}','Your ID is linked to this device permanently. One device can only be used with one student ID, and your ID works on up to 2 devices (for example this app and your phone\'s browser).'],
+    ['\u{1F512}','Your ID is linked to your phone permanently. One phone can only be used with one student ID, and your ID works on one phone only (on iPhone, both Safari and the Juster app on your home screen).'],
     ['✅','You can check in once per session, only while your doctor\'s session is active and only for your own group.'],
     ['\u{1F4CD}','When the location check is on, your location is read once at check-in. Only the distance is saved, never your coordinates.'],
     ['\u{1F6AB}','Scan only the QR code shown by your doctor, and never check in for someone else.'],
-    ['\u{1F504}','Entered a wrong ID? Ask your doctor to reset the link for your device.']
+    ['\u{1F504}','Entered a wrong ID, or got a new phone? Ask your doctor to reset your device.']
   ];
   function terms(){
     const d=$('#dlg'),f=d.querySelector('form'),ul=mk('ul','aterms-l');
@@ -361,7 +365,7 @@ const Att=(()=>{
     const yes=btn('Yes, this is my ID',async()=>{
       yes.disabled=true;yes.textContent='Checking...';
       try{
-        const r=await post({type:'register',id,device:dev()});
+        const r=await post({type:'register',id,device:dev(),plat:plat()});
         if(r.ok){ls(KID,id);toast('Saved'+(r.name?', '+r.name.split(' ')[0]:''));q?checkIn(q):home()}   // came from a QR: check in now
         else setup(r.msg||'Could not save your ID.',id,q);                    // wrong ID / device already linked: back to the form
       }catch(e){msg.textContent='No internet connection.';yes.disabled=false;yes.textContent='Yes, this is my ID'}
@@ -394,7 +398,7 @@ const Att=(()=>{
       let r;try{r=await post(p,NET_MS)}catch(e){keep.push(...q.slice(i));break}          // still no network: keep this one and the rest
       if(r.ok||r.code==='ALREADY')good.push(p.subject);
       else if(r.code==='GEO_PENDING')keep.push(p);                                       // doctor still setting the location: try again later
-      else bad.push(`${p.subject}: ${r.code==='TOO_FAR'?'too far from the classroom':r.msg||'not accepted'}. Scan again.`);
+      else bad.push(`${p.subject}: ${r.code==='TOO_FAR'?'too far from the classroom':r.code==='QR_OLD'?'the QR code was no longer valid':r.msg||'not accepted'}. Scan again.`);
     }
     qSet([...keep,...qGet().filter(x=>!q.some(y=>y.qid===x.qid))]);                      // plus anything queued while we were sending
     syncing=false;
@@ -436,7 +440,7 @@ const Att=(()=>{
     scanner=new Html5Qrcode('areader');
     scanner.start({facingMode:'environment'},{fps:10,qrbox:{width:230,height:230}},async txt=>{
       if(used)return;let p;try{p=new URL(txt).searchParams}catch(e){return}
-      const q={session:p.get('session'),subject:p.get('subject'),group:p.get('group')};
+      const q={session:p.get('session'),subject:p.get('subject'),group:p.get('group'),t:p.get('t')||'',at:Date.now()};
       if(!q.session||!q.subject||!q.group)return;                 // not an attendance QR: keep scanning
       used=true;await stop();checkIn(q);
     },()=>{}).catch(e=>{scanner=null;fail(camErr(e))});
@@ -452,11 +456,11 @@ const Att=(()=>{
   async function checkIn(q){
     const id=lg(KID);
     if(!id)return setup('','',q);                                 // not linked to this device yet: set up, then this check-in goes on
-    const t0=Date.now();                                          // the moment of the scan: an offline check-in is judged by this time
+    const t0=q.at||Date.now();                                    // the moment of the scan: the QR code and an offline check-in are judged by this time
     put(card(mk('h3','','Checking you in...'),mk('p','','Allow location access if your phone asks.'),mk('div','aspin')));
     let pos=null,ge=null;
     try{pos=await getPos()}catch(e){ge=e}                         // no GPS: still try, the server says whether this session needs a location
-    const p={type:'attend',id,device:dev(),session:q.session,subject:q.subject,group:q.group,clientTimestamp:t0,...(pos||{})};
+    const p={type:'attend',id,device:dev(),session:q.session,subject:q.subject,group:q.group,t:q.t||'',plat:plat(),clientTimestamp:t0,...(pos||{})};
     let r=null;
     try{if(navigator.onLine===false)throw 0;r=await post(p,NET_MS)}catch(e){}      // no network, timeout or unreadable reply: r stays null
     if(r)return result(r,q,ge);
@@ -469,6 +473,7 @@ const Att=(()=>{
     const again=()=>checkIn(q),c=r.code;
     if(r.ok)return finish('ok','✅ Checked in',`${q.subject} - Group ${q.group}`);
     if(c==='TOO_FAR')return finish('bad','❌ Too far',r.msg,again,c);
+    if(c==='QR_OLD')return finish('bad','❌ Scan the QR code again',r.msg,null,c);     // the code in the QR is too old: the button opens the scanner
     if(['LOW_ACCURACY','BAD_LOCATION','NEED_LOCATION'].includes(c))return finish('bad','❌ Location check failed',c==='NEED_LOCATION'&&ge?geoMsg(ge):r.msg,again,c);
     if(c==='GEO_PENDING')return finish('info','Almost ready',r.msg,again,c);        // the doctor is still setting the location
     if(c==='ALREADY')return finish('info','✅ Already checked in',r.msg,null,c);

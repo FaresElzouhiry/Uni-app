@@ -57,9 +57,11 @@ dialog{margin:auto;border:1px solid var(--line);border-radius:24px;background:va
 dialog::backdrop{background:#000d}
 #qr,#bQr{display:inline-block;background:#fff;padding:14px;border-radius:16px;line-height:0;margin:14px 0 8px}
 #qrLink{word-break:break-all;font-size:12px;color:var(--mu)}
+#qrDlg{width:min(96vw,640px)}
+#qr :is(img,canvas){width:min(62vh,80vw,560px)!important;height:auto!important;image-rendering:pixelated}
 #subOne{margin-bottom:12px}
-#addDlg form{display:grid;gap:10px;margin-top:14px;text-align:left}
-#addDlg label{min-width:0}
+#addDlg form,#resetDlg form{display:grid;gap:10px;margin-top:14px;text-align:left}
+#addDlg label,#resetDlg label{min-width:0}
 .okm{color:var(--ok);font-size:14px;font-weight:600}
 #sheetLink{display:inline-block;margin-top:4px;color:var(--red);font-size:14px;font-weight:600;text-decoration:none}
 #sheetLink:hover{text-decoration:underline}
@@ -80,7 +82,7 @@ dialog::backdrop{background:#000d}
 </section>
 
 <main id="main" hidden>
-  <div class="row"><div class="grow"><h1>Attendance</h1><p class="mu" id="who"></p><a id="sheetLink" target="_blank" rel="noopener" hidden>Open attendance sheet</a></div><button class="ghost" id="logout">Sign out</button></div>
+  <div class="row"><div class="grow"><h1>Attendance</h1><p class="mu" id="who"></p><a id="sheetLink" target="_blank" rel="noopener" hidden>Open attendance sheet</a></div><button class="ghost" id="resetBtn">Reset device</button><button class="ghost" id="logout">Sign out</button></div>
 
   <!-- Setup -->
   <section class="card" id="setup">
@@ -145,6 +147,18 @@ dialog::backdrop{background:#000d}
   </form>
 </dialog>
 
+<!-- A student whose ID is linked to another device (new phone, another browser, cleared data): the doctor removes the link -->
+<dialog id="resetDlg">
+  <h2>Reset a student's device</h2>
+  <p class="mu" style="margin-top:6px">For a student who sees "This ID is already linked to another device" (new phone, another browser, or cleared data). The next phone they check in from is linked to their ID.</p>
+  <form id="resetForm">
+    <label><span>Student ID</span><input id="resetId" inputmode="numeric" autocomplete="off"></label>
+    <p class="mu" id="resetMsg" aria-live="polite"></p>
+    <button id="resetGo" type="submit">Reset device</button>
+    <button class="ghost" id="resetClose" type="button">Close</button>
+  </form>
+</dialog>
+
 <!-- Phone as a beacon: shown when this device cannot give an accurate location -->
 <dialog id="bDlg">
   <h2>Set the classroom location</h2>
@@ -167,6 +181,8 @@ const BEACON_POLL_MS=3000;     // how often the laptop checks whether the phone 
    A copy of this page on a Juster test address points to that test app; anywhere else it points to the live app. */
 const APP_URL=/(^|\.)juster-5zq\.pages\.dev$/.test(location.hostname)?location.origin+'/':'https://juster-5zq.pages.dev/';
 const REFRESH_MS=5000;         // live feed polling interval
+const QR_STEP_MS=10000;        // the student QR changes every 10 seconds; the server accepts a code only for a few seconds after it changes
+const QR_PX=560;               // drawn large so students at the back of the hall can scan it
 
 /* ============ Helpers ============ */
 const $=s=>document.querySelector(s);
@@ -176,7 +192,14 @@ store.del('tk');                 // the old shared key is no longer used
 /* KEY = the signed token the server gives after the doctor's PIN (the PIN itself is never stored) */
 let KEY=store.get('dtok')||'',active=[],SES=null,busy=false,seen=new Set(),firstFeed=true,GEO={maxAcc:150,defaultRadius:150};
 const status=t=>$('#st').textContent=t;
-const post=async o=>(await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(o)})).json();
+/* the server's clock: the changing QR must follow the server's 10-second steps even if this computer's clock is off */
+let clockOff=0,bestRtt=Infinity;
+const srvNow=()=>Date.now()+clockOff;
+const post=async o=>{
+  const t1=Date.now(),d=await (await fetch(API,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(o)})).json(),t2=Date.now();
+  if(d&&d.now&&t2-t1<bestRtt){bestRtt=t2-t1;clockOff=d.now-t2+Math.min(250,(t2-t1)/2)}   // the server's time is taken just before it replies; the quickest reply is the best estimate
+  return d;
+};
 /* every teacher request is a POST: the token never appears in a URL, history or logs */
 const api=(type,extra)=>post({type,token:KEY,...extra});
 const clock=t=>new Date(t).toLocaleTimeString('en-GB');
@@ -236,7 +259,7 @@ $('#start').onclick=async()=>{
     }
     const beacon=$('#geoOn').checked;              // location check on = the classroom location is ALWAYS set with the phone QR, every session
     b.textContent='Starting...';
-    const r=await api('startSession',{subject:sub,group:grp,radius:+$('#rad').value,fresh:true,...(beacon?{beacon:true}:{})});
+    const r=await api('startSession',{subject:sub,group:grp,radius:+$('#rad').value,fresh:true,rotate:true,...(beacon?{beacon:true}:{})});   // rotate = the student QR changes every 10 seconds
     if(r.ok){await init();r.session.pending?showBeacon(r.session):openSession(r.session)}
     else $('#setupErr').textContent=r.msg||'Error';
   }catch(e){$('#setupErr').textContent='Could not reach the server.'}
@@ -260,25 +283,49 @@ function openSession(s){
   refresh();
 }
 $('#actSel').onchange=e=>{const s=active.find(a=>a.id===e.target.value);if(s)s.pending?showBeacon(s):openSession(s)};
-function closeView(){SES=null;$('#live').hidden=true;$('#setup').hidden=false}
+function closeView(){SES=null;$('#live').hidden=true;$('#setup').hidden=false;if($('#qrDlg').open)$('#qrDlg').close()}
 
 /* ============ Show QR ============ */
+/* The QR carries a short code (t) that changes every 10 seconds: a photo of it sent to someone outside the hall stops working.
+   code = HMAC-SHA256(session key, 10-second step), the first 6 hex characters. The server makes the same code to check it.
+   Sessions started before this (no key) keep a fixed QR. */
+const enc=new TextEncoder();
+let qrObj=null,qrTimer=null;
+async function qrCode(key,step){
+  const k=await crypto.subtle.importKey('raw',enc.encode(key),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const s=new Uint8Array(await crypto.subtle.sign('HMAC',k,enc.encode(String(step))));
+  return Array.from(s.slice(0,3),b=>b.toString(16).padStart(2,'0')).join('');
+}
+function qrUrl(t){const u=new URL(APP_URL);u.search=new URLSearchParams({session:SES.id,subject:SES.subject,group:SES.group,...(t?{t}:{})});return u}
+async function drawQR(){
+  clearTimeout(qrTimer);qrTimer=null;
+  if(!SES||!$('#qrDlg').open)return;
+  const ses=SES;let t='';
+  if(ses.qr){
+    try{t=await qrCode(ses.qr,Math.floor(srvNow()/QR_STEP_MS))}
+    catch(e){const w=$('#qrWarn');w.hidden=false;w.textContent='This browser cannot make the attendance QR. Open this page in Chrome, Edge or Safari (https).';return}
+    if(SES!==ses||!$('#qrDlg').open)return;                      // closed or switched while the code was being made
+    qrTimer=setTimeout(drawQR,QR_STEP_MS-srvNow()%QR_STEP_MS+30);  // draw the next code right after the next 10-second step starts
+  }
+  const href=qrUrl(t).href;
+  if(qrObj)qrObj.makeCode(href);else qrObj=new QRCode($('#qr'),{text:href,width:QR_PX,height:QR_PX,correctLevel:QRCode.CorrectLevel.M});
+}
 function showAttendanceQR(){
   if(!SES)return;
-  const u=new URL(APP_URL);
-  u.search=new URLSearchParams({session:SES.id,subject:SES.subject,group:SES.group});
+  const u=qrUrl('');                                              // shown under the QR without the changing code
   $('#qrTitle').textContent=`${SES.subject} - Group ${SES.group}`;
-  const q=$('#qr');q.replaceChildren();
-  new QRCode(q,{text:u.href,width:300,height:300,correctLevel:QRCode.CorrectLevel.M});
   $('#qrLink').textContent=u.href;
   /* a QR that points to localhost / a LAN address / a file cannot be opened by a student's phone ("This site can't be reached") */
   const local=u.protocol==='file:'||/^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(u.hostname)||/\.local$/.test(u.hostname);
   const w=$('#qrWarn');w.hidden=!local;
   if(local)w.textContent=`This QR points to "${u.host||'a local file'}", which students' phones cannot open. Set APP_URL at the top of Doctor.html to the live https address of the Juster app, then reload this page.`;
-  $('#qrDlg').showModal();
+  if(!$('#qrDlg').open)$('#qrDlg').showModal();
+  drawQR();
 }
 $('#showQR').onclick=showAttendanceQR;
 $('#qrClose').onclick=()=>$('#qrDlg').close();
+$('#qrDlg').addEventListener('close',()=>{clearTimeout(qrTimer);qrTimer=null});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&$('#qrDlg').open)drawQR()});   // back from another tab: show the current code at once
 
 /* ============ Phone as a beacon: the doctor's phone sets the classroom location ============ */
 let beaconSes=null,beaconTimer=null,beaconBusy=false,beaconHref='';
@@ -353,6 +400,28 @@ $('#addForm').onsubmit=async e=>{
     }else if(r.code==='NEW_STUDENT'){$('#addNameWrap').hidden=false;addMsg(r.msg);$('#addName').focus()}
     else addMsg(r.msg||'Error');
   }catch(err){addMsg('Could not reach the server.')}
+  finally{b.disabled=false}
+};
+
+/* ============ Reset a student's device: only students of this doctor's groups ============ */
+const resetMsg=(t,ok)=>{$('#resetMsg').textContent=t;$('#resetMsg').className=ok?'okm':'mu'};
+$('#resetBtn').onclick=()=>{$('#resetId').value='';resetMsg('');$('#resetDlg').showModal();setTimeout(()=>$('#resetId').focus(),50)};
+$('#resetClose').onclick=()=>$('#resetDlg').close();
+$('#resetId').oninput=()=>resetMsg('');
+$('#resetForm').onsubmit=async e=>{
+  e.preventDefault();
+  const b=$('#resetGo'),id=$('#resetId').value.trim();
+  if(b.disabled)return;
+  if(!id){resetMsg('Enter the student ID.');return $('#resetId').focus()}
+  b.disabled=true;
+  try{
+    const r=await api('resetDevice',{id});
+    if(r.code==='AUTH'||r.code==='LOCKED'){$('#resetDlg').close();return signOut(r.msg)}
+    if(r.ok){
+      resetMsg(r.removed?`Done: ${r.name} (${r.id}) can now check in from their phone.`:`${r.name} (${r.id}) was not linked to any device. They can check in from their phone.`,true);
+      $('#resetId').value='';$('#resetId').focus();
+    }else resetMsg(r.msg||'Error');
+  }catch(err){resetMsg('Could not reach the server.')}
   finally{b.disabled=false}
 };
 
