@@ -285,6 +285,14 @@ function settings(){
     item({svg:'trash',t:'Reset saved data',s:'Events, read notifications and tasks (name, group and section stay)',btn:'Reset',fn:()=>ask('Reset saved data?',[],'This clears your events and tasks on this device.').then(r=>{if(r){S=Object.assign(fresh(),{name:S.name,group:S.group,section:S.section,theme:S.theme});save();renderHome();settings();toast('Data reset')}})}));
 }
 /* ---------- ATTENDANCE (student) ---------- */
+/* The doctor's QR opens the app itself: https://…/?session=…&subject=…&group=… (scanned with the phone's camera).
+   The student is checked in right here, with the same saved ID and device as the app's own scanner. */
+const QR_IN=(()=>{
+  const p=new URLSearchParams(location.search),q={session:p.get('session'),subject:p.get('subject'),group:p.get('group')};
+  if(!q.session||!q.subject||!q.group)return null;
+  try{history.replaceState(null,'',location.pathname+location.hash)}catch(e){}   // reloading the app must not check in again
+  return q;
+})();
 const Att=(()=>{
   const KID='att:id',KDEV='att:dev';                              // same keys as scan.html
   const lg=k=>{try{return localStorage.getItem(k)}catch(e){return null}},ls=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
@@ -298,7 +306,7 @@ const Att=(()=>{
 
   /* Terms: 5 short bullet points, each starts with an emoji (written as \u escapes so they survive any file encoding) */
   const TERMS=[
-    ['\u{1F512}','Your ID is linked to this device permanently. One device can only be used with one student ID.'],
+    ['\u{1F512}','Your ID is linked to this device permanently. One device can only be used with one student ID, and your ID works on up to 2 devices (for example this app and your phone\'s browser).'],
     ['✅','You can check in once per session, only while your doctor\'s session is active and only for your own group.'],
     ['\u{1F4CD}','When the location check is on, your location is read once at check-in. Only the distance is saved, never your coordinates.'],
     ['\u{1F6AB}','Scan only the QR code shown by your doctor, and never check in for someone else.'],
@@ -313,7 +321,7 @@ const Att=(()=>{
   const foot=()=>{const b=mk('button','aterms');b.type='button';b.innerHTML=svg('about')+'<span>Terms</span>';b.onclick=terms;return b};
 
   const put=(...n)=>$('#att').replaceChildren(...n.filter(Boolean),foot());      // every attendance screen ends with the Terms button
-  const card=(...n)=>{const c=mk('div','attc');c.append(...n);return c};
+  const card=(...n)=>{const c=mk('div','attc');c.append(...n.filter(Boolean));return c};
   const btn=(txt,fn,c='cta')=>{const b=mk('button',c,txt);b.onclick=fn;return b};
   const back=()=>btn('Back',home,'cta ghost');
   let scanner=null;
@@ -328,20 +336,24 @@ const Att=(()=>{
     return 'Camera unavailable ('+t.slice(0,90)+').';
   };
   async function stop(){if(!scanner)return;const s=scanner;scanner=null;try{await s.stop()}catch(e){}try{s.clear()}catch(e){}}
-  function open(){stop();lg(KID)?home():setup()}
+  let linkQ=null;                                                 // a check-in that came from the QR link, waiting for the attendance screen
+  const fromLink=q=>{linkQ=q};
+  function open(){stop();if(linkQ){const q=linkQ;linkQ=null;return lg(KID)?checkIn(q):setup('','',q)}lg(KID)?home():setup()}
 
-  /* first time: ID once, linked to this device for good */
-  function setup(err,pre){
+  /* first time: ID once, linked to this device for good. q = a scanned session: the student is checked in right after */
+  function setup(err,pre,q){
     const inp=mk('input');inp.placeholder='Student ID';inp.inputMode='numeric';inp.autocomplete='off';inp.value=pre||'';
     const msg=mk('p','amsg',err||''),go=btn('Continue',()=>{
       const id=norm(inp.value);if(id.length<3){msg.textContent='Enter your student ID.';return}
-      confirmId(id);
+      confirmId(id,q);
     });
-    put(card(mk('h3','','Set up attendance'),mk('p','','Enter your student ID once. It is linked to this device permanently.'),inp,msg,go));
+    inp.onkeydown=e=>{if(e.key==='Enter')go.click()};
+    put(card(mk('h3','','Set up attendance'),q?mk('p','alead',`${q.subject} - Group ${q.group}`):null,
+      mk('p','',q?'Enter your student ID once to check in. It is linked to this device permanently, and next time you are checked in automatically.':'Enter your student ID once. It is linked to this device permanently.'),inp,msg,go));
   }
 
   /* Typing the ID is not enough: the student must confirm it, because it cannot be changed and is locked to this device */
-  function confirmId(id){
+  function confirmId(id,q){
     const big=mk('div','',id);
     big.style.cssText='font-size:32px;font-weight:700;letter-spacing:3px;text-align:center;padding:14px;border-radius:14px;border:1.5px solid var(--coral);background:var(--bg);word-break:break-all';
     const line=t=>{const p=mk('p','',t);p.style.color='var(--tx)';return p};
@@ -350,14 +362,14 @@ const Att=(()=>{
       yes.disabled=true;yes.textContent='Checking...';
       try{
         const r=await post({type:'register',id,device:dev()});
-        if(r.ok){ls(KID,id);toast('Saved'+(r.name?', '+r.name.split(' ')[0]:''));home()}
-        else setup(r.msg||'Could not save your ID.',id);                    // wrong ID / device already linked: back to the form
+        if(r.ok){ls(KID,id);toast('Saved'+(r.name?', '+r.name.split(' ')[0]:''));q?checkIn(q):home()}   // came from a QR: check in now
+        else setup(r.msg||'Could not save your ID.',id,q);                    // wrong ID / device already linked: back to the form
       }catch(e){msg.textContent='No internet connection.';yes.disabled=false;yes.textContent='Yes, this is my ID'}
     });
     put(card(mk('h3','','⚠️ Check your ID carefully'),big,
       line('\u{1F512} Your ID cannot be changed after you confirm.'),
       line('\u{1F4F1} It will be linked to this device permanently.'),
-      msg,yes,btn('Edit ID',()=>setup('',id),'cta ghost')));
+      msg,yes,btn('Edit ID',()=>setup('',id,q),'cta ghost')));
   }
 
   /* ---------- offline queue: check-ins that could not be sent wait in localStorage "pendingAttendance" ---------- */
@@ -439,7 +451,7 @@ const Att=(()=>{
 
   async function checkIn(q){
     const id=lg(KID);
-    if(!id)return setup();                                        // not linked to this device yet
+    if(!id)return setup('','',q);                                 // not linked to this device yet: set up, then this check-in goes on
     const t0=Date.now();                                          // the moment of the scan: an offline check-in is judged by this time
     put(card(mk('h3','','Checking you in...'),mk('p','','Allow location access if your phone asks.'),mk('div','aspin')));
     let pos=null,ge=null;
@@ -498,7 +510,7 @@ const Att=(()=>{
     put(head,...(s.sessions.length?[list]:[]),btn('All subjects',()=>subjectList(r),'cta ghost'));
   }
 
-  return{open,stop,sync};
+  return{open,stop,sync,fromLink};
 })();
 
 /* a check-in that could not be sent is retried when the network is back, when the app is reopened, and every 30 s while it is open */
@@ -843,8 +855,8 @@ function track(type){
 setInterval(()=>{if(document.visibilityState==='visible')track('ping')},90000);           // "still here" while the app is open
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')track(Date.now()-lastSent>30*60000?'visit':'ping')});
 function boot(d){
-  D=d;setTheme();show('home');document.documentElement.classList.add('ready');track('visit');
-  if(!S.name||!S.group||!S.section)onboard();
+  D=d;setTheme();if(QR_IN)Att.fromLink(QR_IN);show(QR_IN?'attendance':'home');document.documentElement.classList.add('ready');track('visit');
+  if(!QR_IN&&(!S.name||!S.group||!S.section))onboard();          // opened from the doctor's QR: check in first, the name/group questions wait for the next open
 }
 /* start instantly from the copy saved on the phone, then quietly look for a newer data.json in the background */
 const saved=cachedData();
@@ -857,6 +869,7 @@ if(saved){
 }else{
   fetchData().then(d=>{
     if(d)return boot(d);
+    if(QR_IN){setTheme();Att.fromLink(QR_IN);show('attendance');document.documentElement.classList.add('ready');return}   // the check-in does not need data.json
     $('#hello').textContent="Couldn't load data";
     $('#notifs').replaceChildren(mk('p','empty','Open the app from a web server (Live Server / your site) and make sure data.json is in the data folder (or next to index.html).'));
     document.documentElement.classList.add('ready');
